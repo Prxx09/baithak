@@ -70,6 +70,7 @@ Target: `https://srdiobwssgiuwenbmxvd.supabase.co`.
 - **Fresh installation:** run [supabase/setup.sql](supabase/setup.sql) in the SQL Editor. It combines the base rooms schema and watch upgrade.
 - **Existing base installation:** run [supabase/youtube-sync.sql](supabase/youtube-sync.sql), then [supabase/autoplay.sql](supabase/autoplay.sql).
 - **Existing watch-room installation:** run only [supabase/autoplay.sql](supabase/autoplay.sql). This additive upgrade is safe to rerun and preserves rooms/queues.
+- **Server hardening:** after the watch/playlist schema, apply [server guards](supabase/migrations/20261204051925_server_guards.sql) and [scheduled cleanup](supabase/migrations/20261204052014_maintenance_schedule.sql). See [deployment and limits](docs/production-foundation.md).
 - Enable **Anonymous Sign-Ins** in Authentication → Sign In / Providers. This identifies guests silently; no login screen is shown.
 - Keep `baithak_private` out of exposed Data API schemas. Public wrappers are security invokers; checked privileged implementations remain private.
 - Run [supabase/verify.sql](supabase/verify.sql) and dashboard security advisors. The watch-room upgrade adds `baithak_playback` to Realtime. The playlist upgrade adds shared playlist cursors and the latest 100 played video IDs to that row. Legacy autoplay columns remain for migration compatibility but the app does not generate recommendations.

@@ -22,18 +22,51 @@ The added session tests cover teardown during in-flight work, deduplication, mem
 
 Test the deployed frontend on Android and iPhone, including blocked autoplay, voice permissions, native sharing cancellation, and a 320px viewport. Backend and real-network testing is required before treating this as a production release.
 
-## Backend availability blocker
+## Backend restored and server guards deployed
 
-On 4 December 2026, restoring Baithak (`srdiobwssgiuwenbmxvd`) was refused because the account has two active free projects. The owner authorized pausing Khwaish (`cujojmczwfgyjzpympby`) to free the slot. Supabase refused that pause with:
+On 4 December 2026, the owner paused Khwaish, freeing the second free-project slot. Baithak was restored and reached ACTIVE_HEALTHY. Its installed watch/playlist schema, RLS policies and private function grants were inspected before additive changes.
 
-> Cannot pause project while it is currently hibernating. Please reach out to support.
+Applied migrations (filenames match the remote migration versions):
 
-A database connection check timed out. Rechecking metadata still reported ACTIVE_HEALTHY, but a subsequent pause returned the same hibernation error. No other project was paused or deleted, no paid plan was selected, and no database schema or data was changed.
+- `supabase/migrations/20261204051925_server_guards.sql`
+- `supabase/migrations/20261204052014_maintenance_schedule.sql`
 
-The platform state must be resolved through Supabase before restoring Baithak. Then verify installed schema/RLS, anonymous authentication, room admission, chat, host transfer, voice, room expiry, and cleanup scheduling. Keep the existing Google key restricted to authorized origins and YouTube Data API.
+The insert guards run for direct API writes as well as existing checked room RPCs. They preserve membership and sender checks, constrain signal payloads, overwrite forged chat/signal timestamps with server time, and enforce atomic per-identity windows. Private counters have RLS and no guest table/function grants. These guards do not replace protection against mass anonymous signups or distributed attacks.
+
+| Operation | Budget per guest identity |
+| --- | --- |
+| Create room | 5 per 10 minutes; existing three-open-room cap also applies |
+| Join/rejoin | 30 per minute |
+| Queue entries | 60 per minute, including playlist imports |
+| Chat | 8 per 5 seconds and 60 per minute |
+| Activity recipient rows | 100 per 10 seconds |
+| Voice recipient rows | 300 per 10 seconds |
+| Total signal payload bytes | 2 MiB per 10 seconds |
+
+Recipient-row limits account for the current five-peer fan-out; reassess before increasing room capacity. Concurrent budget increments serialize on a private counter row. Failed statements roll back their counters and inserts together. Allowed windows are operator-defined, not client-selectable.
+
+The `baithak-maintenance` cron job runs every five minutes as postgres. Each run deletes at most 100 rooms expired more than one day ago, 5,000 signals older than five minutes, and 5,000 stale budget rows. Cascades affect only Baithak data. It never deletes auth users. Only this job's history older than seven days is pruned. Completion/run failures are inspectable in `cron.job_run_details`; alert integration is still pending.
+
+For a fresh manual installation, run `supabase/setup.sql`, then the two additive migrations above. Existing installations must not rerun setup.sql. Historical database setup used manual SQL and the repository's original migration predates the watch upgrade; a fully automated reset/push baseline remains follow-up work. Do not run an indiscriminate migration repair or db push against the restored database.
+
+## Live verification
+
+The local suite passes 99 tests, the production build succeeds, and the dependency audit reports zero known vulnerabilities. The live HTTP smoke run passed 14 checks and ended its room. The scheduled maintenance job has a successful recorded run.
+
+Use the opt-in smoke command with a publishable key only:
+
+```sh
+SUPABASE_URL=https://your-project.supabase.co SUPABASE_PUBLISHABLE_KEY=sb_publishable_example node scripts/smoke-backend.mjs
+```
+
+It creates three isolated anonymous identities and one temporary room, validates room/queue/host/chat/signal authorization, and ends the room in a finally block. It retains no tokens or credentials. The auth identities remain for the app's eventual anonymous-account retention policy; expired room data follows the scheduled policy.
+
+This executor can reach HTTP APIs through its configured proxy, but its Node WebSocket subscription timed out. `SMOKE_REALTIME=0` explicitly limits the script to HTTP/API checks; its output marks Realtime as untested and does not silently pass that step. Browser verification separately confirmed two named sessions with live subscriptions, cross-session chat, both embedded players loading the shared video, host transfer revoking the old host's controls, and owner room closure. Microphone capture, actual voice quality, independent networks, precise video drift and physical mobile behavior remain unverified.
+
+Supabase advisors report no critical finding; anonymous-policy notices are expected for this deliberately guest-based product and must continue to be evaluated with its membership restrictions. The password-protection notice is unrelated to the current passwordless guest flow. Do not disable guest access just to silence that notice. See https://supabase.com/docs/guides/database/database-advisors?queryGroups=lint&lint=0012_auth_allow_anonymous_sign_ins for the advisor explanation.
 
 ## Remaining before broad launch
 
-Server-enforced abuse limits and protected signup; authorized ephemeral Broadcast; lower signal polling; moderation and invite revocation; monitored retention cleanup; real Supabase concurrency tests; browser E2E and load tests; and SFU/TURN deployment before increasing room size.
+Protected signup and distributed abuse controls; authorized ephemeral Broadcast; lower signal polling; moderation and invite revocation; cleanup failure alerting; real Supabase concurrency tests; browser E2E and load tests; and SFU/TURN deployment before increasing room size.
 
 The voice mesh remains capped at six participants. This change adds no paid API dependencies and makes no claim of 20–50-person readiness.
