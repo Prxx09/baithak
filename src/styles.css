@@ -124,7 +124,7 @@
   .watch-page .room-header-actions>.button{white-space:normal;min-height:44px;font-size:11px;line-height:1.2;padding:7px;gap:5px}
   .watch-page .room-header-actions>.icon-button{width:44px;height:44px}
   .watch-page .room-header-actions>.button svg{width:14px}
-  .yt-player-shell{min-height:0}
+  .yt-player-shell{min-height:200px}
   .yt-empty{padding:12px}
   .yt-empty-icon{display:none}
   .yt-empty h2{font-size:clamp(16px,5vw,22px)}
@@ -177,3 +177,7 @@
   .room-hindi{font-size:15px}
   .video-result>div{min-width:calc(100% - 100px)}
 }
+
+/* Invitation visitors start with the join form, without the marketing scroll. */
+.landing-invitation .hero,.landing-invitation .marquee,.landing-invitation .closing{display:none}
+.landing-invitation .start-section{padding-top:38px;padding-bottom:60px}
