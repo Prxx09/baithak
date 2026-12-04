@@ -24,6 +24,7 @@ export function parseRoomCode(value: string): string {
 }
 export function friendlyError(error: unknown): string {
   const message = error instanceof Error ? error.message : typeof error === 'object' && error && 'message' in error ? String(error.message) : 'Something went wrong. Please try again.';
+  if (/failed to fetch|fetch failed|networkerror|network request failed|connection.*(?:timeout|terminated)|project.*(?:paused|inactive|unavailable)/i.test(message)) return 'Rooms are temporarily unavailable. Check your connection and try again shortly.';
   if (/anonymous.*disabled|anonymous.*not enabled/i.test(message)) return 'Rooms are not ready yet. The app owner needs to finish guest access setup. You do not need an account or password.';
   if (/schema cache|baithak_(command|watch).*not|does not exist/i.test(message)) return 'Rooms are not ready yet. The app owner needs to finish the room backend setup. Please try again later.';
   if (/permission denied|row-level security/i.test(message)) return 'Room access was denied. Rejoin using the invitation link.';

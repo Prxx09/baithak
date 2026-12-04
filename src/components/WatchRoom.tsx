@@ -48,22 +48,43 @@ export function WatchRoom({initial,userId,demo,onLeave}:{initial:Snapshot;userId
   function accept(next:WatchState){watchRef.current=next;setWatch(next);}
   useEffect(()=>{
     if(demo||ended)return;
-    let alive=true,refreshing=false;
-    const connected=new WatchSession(backend(),roomCode,initial.room.id,state=>{if(alive){accept(state);setTransport('Following the room');}},message=>{if(alive){setError(friendlyError(new Error(message)));setTransport('Reconnecting');}});
-    session.current=connected;
-    void connected.start().catch(e=>{if(alive){setError(friendlyError(e));setTransport('Setup needed');}});
-    async function refresh(){
-      if(refreshing)return;refreshing=true;
-      try{const next=await refreshMembership(roomCode,displayName);if(alive)setSnapshot(next);}
-      catch(e){if(alive){setError(friendlyError(e));if(/ended|expired|invalid/i.test(friendlyError(e))){connected.close();player.current?.pause();setEnded(/session expired/i.test(friendlyError(e))?'session':'closed');}}}
-      finally{refreshing=false;}
+    let alive=true;
+    let refreshing:Promise<void>|null=null;
+    async function refresh():Promise<void>{
+      if(!alive)return;
+      if(refreshing)return refreshing;
+      refreshing=(async()=>{
+        try{const next=await refreshMembership(roomCode,displayName);if(alive)setSnapshot(next);}
+        catch(e){
+          if(alive){
+            const message=friendlyError(e);setError(message);setTransport('Reconnecting');
+            if(/ended|expired|invalid/i.test(message)){
+              connected.close();player.current?.pause();
+              setEnded(/session expired/i.test(message)?'session':'closed');
+            }
+          }
+          throw e;
+        }
+      })().finally(()=>{refreshing=null;});
+      return refreshing;
     }
-    void refresh();const timer=setInterval(()=>void refresh(),5000);
-    const chat=backend().channel(`watch-chat:${initial.room.id}`).on('postgres_changes',{event:'INSERT',schema:'public',table:'baithak_chat',filter:`room_id=eq.${initial.room.id}`},()=>void refresh()).subscribe();
-    const restore=()=>{if(document.visibilityState==='visible'){void refresh();void connected.read().then(()=>player.current?.resync()).catch(e=>{if(alive)setError(friendlyError(e));});}};
-    const networkRestore=()=>{void connected.read().then(()=>player.current?.resync()).catch(e=>{if(alive)setError(friendlyError(e));});};
-    document.addEventListener('visibilitychange',restore);window.addEventListener('online',networkRestore);
-    return ()=>{alive=false;clearInterval(timer);connected.close();session.current=null;void backend().removeChannel(chat);document.removeEventListener('visibilitychange',restore);window.removeEventListener('online',networkRestore);};
+    const connected=new WatchSession(backend(),roomCode,initial.room.id,state=>{if(alive)accept(state);},message=>{if(alive){setError(friendlyError(new Error(message)));setTransport('Reconnecting');}},{
+      prepareRecovery:refresh,
+      onTransport:state=>{if(alive)setTransport(state==='live'?'Live connection':'Reconnecting');}
+    });
+    session.current=connected;
+    void connected.start().catch(e=>{if(alive){setError(friendlyError(e));setTransport('Reconnecting');}});
+    // Membership remains authoritative. It must not depend on a WebSocket's
+    // presence alone, and a 15s heartbeat stays well inside the 75s lease.
+    const timer=setInterval(()=>void refresh().catch(()=>{}),15000);
+    const chat=backend().channel(`watch-chat:${initial.room.id}`).on('postgres_changes',{event:'INSERT',schema:'public',table:'baithak_chat',filter:`room_id=eq.${initial.room.id}`},()=>void refresh().catch(()=>{})).subscribe();
+    const restore=()=>{
+      if(!alive||document.visibilityState==='hidden')return;
+      setTransport('Reconnecting');
+      void connected.recover().then(()=>{if(alive)player.current?.resync();}).catch(e=>{if(alive)setError(friendlyError(e));});
+    };
+    document.addEventListener('visibilitychange',restore);window.addEventListener('online',restore);
+    return ()=>{alive=false;clearInterval(timer);connected.close();session.current=null;void backend().removeChannel(chat);document.removeEventListener('visibilitychange',restore);window.removeEventListener('online',restore);};
   },[demo,ended,initial.room.id,roomCode]);
 
   async function action(name:string,payload:Record<string,unknown>={}){
@@ -90,7 +111,7 @@ export function WatchRoom({initial,userId,demo,onLeave}:{initial:Snapshot;userId
   function fire(name:string,payload:Record<string,unknown>={}){
     if(!isHost)return;
     if(name==='next'){void advance(payload).catch(e=>setError(friendlyError(e)));return;}
-    void action(name,payload).catch(e=>{setError(friendlyError(e));if(!demo)void session.current?.read().then(()=>player.current?.resync()).catch(()=>{});});
+    void action(name,payload).catch(e=>{setError(friendlyError(e));if(!demo)void session.current?.recover().then(()=>player.current?.resync()).catch(()=>{});});
   }
   async function fillPlaylist():Promise<WatchState|null>{
     const start=watchRef.current,p=start?.playback;
@@ -154,6 +175,13 @@ export function WatchRoom({initial,userId,demo,onLeave}:{initial:Snapshot;userId
       }else throw new Error('Paste a YouTube link or video ID. You can also find a video with “Search on YouTube”.');
     }catch(e){setError(friendlyError(e));}finally{setSearching(false);}
   }
+  async function share(){
+    if(navigator.share){
+      try{await navigator.share({title:'Join my baithak',text:'Watch together in Baithak.',url:invite});return;}
+      catch(e){if(e instanceof Error&&e.name==='AbortError')return;}
+    }
+    await copy();
+  }
   async function copy(){try{await navigator.clipboard.writeText(invite);setCopied(true);setTimeout(()=>setCopied(false),2000);}catch{setNotice(`Share this invitation: ${invite}`);}}
   async function leave(end=false){
     if(end&&!confirm('End this baithak for everyone?'))return;
@@ -183,11 +211,11 @@ export function WatchRoom({initial,userId,demo,onLeave}:{initial:Snapshot;userId
   return <main className="watch-page wrap">
     {demo?<div className="preview-banner"><span><Music2 size={14}/> Local player preview · Try a YouTube link. No remote guests are connected.</span><button onClick={onLeave}>Create a real room <ArrowUpRight size={14}/></button></div>:null}
     {!demo&&<RoomLifetime expiresAt={snapshot.room.expires_at} now={now} onExpire={endLocally}/>}
-    <div className="room-heading"><div><div className="room-eyebrow"><span className="green-dot"/> A LITTLE CLOSER, ONE SONG AT A TIME</div><h1>{snapshot.room.title}<span className="room-hindi">बैठक</span></h1><p><Shield size={12}/> Invite-only room <span>·</span> No sign-in <span>·</span> {transport}</p></div><div className="room-header-actions"><button className="button secondary" aria-expanded={people} onClick={()=>setPeople(!people)}><Users size={15}/>{snapshot.members.length} here <ChevronDown size={12}/></button><button disabled={demo} className="button primary" onClick={()=>void copy()}>{copied?<Check size={15}/>:<Copy size={15}/>} {copied?'Link copied':'Invite your people'}</button><button className="icon-button" aria-label="Room options" aria-expanded={options} onClick={()=>setOptions(!options)}><MoreHorizontal size={20}/></button></div></div>
+    <div className="room-heading"><div><div className="room-eyebrow"><span className="green-dot"/> A LITTLE CLOSER, ONE SONG AT A TIME</div><h1>{snapshot.room.title}<span className="room-hindi">बैठक</span></h1><p><Shield size={12}/> Invite-only room <span>·</span> No sign-in <span>·</span> {transport}</p></div><div className="room-header-actions"><button className="button secondary" aria-expanded={people} onClick={()=>setPeople(!people)}><Users size={15}/>{snapshot.members.length} here <ChevronDown size={12}/></button><button disabled={demo} className="button primary" onClick={()=>void share()}>{copied?<Check size={15}/>:<Copy size={15}/>} {copied?'Link copied':'Invite your people'}</button><button className="icon-button" aria-label="Room options" aria-expanded={options} onClick={()=>setOptions(!options)}><MoreHorizontal size={20}/></button></div></div>
     {error?<div className="notice error" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError('')}><X size={16}/></button></div>:null}
     {notice?<div className="notice" role="status">{notice}<button aria-label="Dismiss notice" onClick={()=>setNotice('')}><X size={16}/></button></div>:null}
     {people?<section className="watch-people"><div><strong>Your people</strong><span>One host keeps everyone in sync.</span></div>{snapshot.members.map((m,index)=><div className="watch-person" key={m.user_id}><span className={`person-avatar color-${index%4}`}>{m.display_name[0].toUpperCase()}</span><div><strong>{m.display_name}{m.user_id===userId?' (you)':''}</strong><small>{m.user_id===p?.host_id?'Host':m.requested?'Wants to host next':'Following the host'}</small></div>{isHost&&m.user_id!==userId?<button className="button secondary" onClick={()=>fire('transfer',{host_id:m.user_id})}>Make host</button>:m.user_id===p?.host_id?<Crown size={15}/>:null}</div>)}</section>:null}
-    {options?<div className="room-settings"><button className="button secondary" onClick={()=>{void session.current?.read().then(()=>player.current?.resync()).catch(e=>setError(friendlyError(e)));player.current?.resync();}}>Resync player</button><button className="button secondary" onClick={()=>setPlayerGeneration(n=>n+1)}>Reload player</button>{snapshot.room.owner_id===userId&&!demo?<button className="button danger" onClick={()=>void leave(true)}>End room for everyone</button>:null}<p>Only the host changes the room’s playback. Your volume and fullscreen controls are personal.</p></div>:null}
+    {options?<div className="room-settings"><button className="button secondary" onClick={()=>{void session.current?.recover().then(()=>player.current?.resync()).catch(e=>setError(friendlyError(e)));player.current?.resync();}}>Resync player</button><button className="button secondary" onClick={()=>setPlayerGeneration(n=>n+1)}>Reload player</button>{snapshot.room.owner_id===userId&&!demo?<button className="button danger" onClick={()=>void leave(true)}>End room for everyone</button>:null}<p>Only the host changes the room’s playback. Your volume and fullscreen controls are personal.</p></div>:null}
     {!leaving&&<VoiceChat roomId={initial.room.id} userId={userId} members={snapshot.members} demo={demo} prepare={prepareVoice}/>}
     <RoomReactions reactions={social.reactions} members={snapshot.members} user={userId} onReact={social.react}/>
     <nav className="room-mobile-nav" aria-label="Room shortcuts"><a href="#room-player">Watch</a><a href="#room-voice">Voice</a><button onClick={()=>{setPanel('chat');document.getElementById('room-sidebar')?.scrollIntoView({block:'start',behavior:'smooth'});}}>Chat {social.typingNames.length>0&&<span className="tab-typing-dot" aria-label="Someone is typing"/>}</button><button onClick={()=>{setPanel('queue');document.getElementById('room-sidebar')?.scrollIntoView({block:'start',behavior:'smooth'});}}>Queue</button></nav>
